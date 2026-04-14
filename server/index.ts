@@ -48,6 +48,9 @@ async function ensureTablesExist() {
       global_y_offset INTEGER NOT NULL DEFAULT -200
     )
   `);
+  // Patch older tables that may be missing these columns
+  await db.execute(sql`ALTER TABLE custom_presets ADD COLUMN IF NOT EXISTS global_x_offset INTEGER NOT NULL DEFAULT 0`);
+  await db.execute(sql`ALTER TABLE custom_presets ADD COLUMN IF NOT EXISTS global_y_offset INTEGER NOT NULL DEFAULT -200`);
   await db.execute(sql`
     CREATE TABLE IF NOT EXISTS mockup_layouts (
       mockup_id INTEGER PRIMARY KEY,
