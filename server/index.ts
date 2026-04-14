@@ -1,0 +1,111 @@
+import express, { type Request, Response, NextFunction } from "express";
+import { registerRoutes } from "./routes";
+import { setupVite, serveStatic, log } from "./vite";
+import { db } from "./db";
+import { sql } from "drizzle-orm";
+
+const app = express();
+app.use(express.json());
+app.use(express.urlencoded({ extended: false }));
+
+app.use((req, res, next) => {
+  const start = Date.now();
+  const path = req.path;
+  let capturedJsonResponse: Record<string, any> | undefined = undefined;
+
+  const originalResJson = res.json;
+  res.json = function (bodyJson, ...args) {
+    capturedJsonResponse = bodyJson;
+    return originalResJson.apply(res, [bodyJson, ...args]);
+  };
+
+  res.on("finish", () => {
+    const duration = Date.now() - start;
+    if (path.startsWith("/api")) {
+      let logLine = `${req.method} ${path} ${res.statusCode} in ${duration}ms`;
+      if (capturedJsonResponse) {
+        logLine += ` :: ${JSON.stringify(capturedJsonResponse)}`;
+      }
+
+      if (logLine.length > 80) {
+        logLine = logLine.slice(0, 79) + "…";
+      }
+
+      log(logLine);
+    }
+  });
+
+  next();
+});
+
+async function ensureTablesExist() {
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS custom_presets (
+      name TEXT PRIMARY KEY,
+      width_factor INTEGER NOT NULL,
+      height_factor INTEGER NOT NULL,
+      global_x_offset INTEGER NOT NULL DEFAULT 0,
+      global_y_offset INTEGER NOT NULL DEFAULT -200
+    )
+  `);
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS mockup_layouts (
+      mockup_id INTEGER PRIMARY KEY,
+      config JSONB NOT NULL
+    )
+  `);
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS projects (
+      id SERIAL PRIMARY KEY,
+      name TEXT NOT NULL,
+      last_edited TEXT NOT NULL,
+      design_image TEXT NOT NULL,
+      selected_mockup_id INTEGER NOT NULL DEFAULT 1,
+      shirt_position INTEGER NOT NULL DEFAULT 0,
+      design_size INTEGER NOT NULL DEFAULT 60,
+      design_position TEXT NOT NULL DEFAULT 'center',
+      design_x_offset INTEGER NOT NULL DEFAULT 0,
+      design_y_offset INTEGER NOT NULL DEFAULT 0,
+      design_ratio TEXT NOT NULL DEFAULT 'square',
+      thumbnail TEXT NOT NULL,
+      placement_settings TEXT DEFAULT '{}',
+      design_width_factor INTEGER DEFAULT 450,
+      design_height_factor INTEGER DEFAULT 300,
+      global_y_offset INTEGER DEFAULT 0
+    )
+  `);
+  log("Database tables verified/created");
+}
+
+(async () => {
+  await ensureTablesExist();
+
+  const server = await registerRoutes(app);
+
+  app.use((err: any, _req: Request, res: Response, _next: NextFunction) => {
+    const status = err.status || err.statusCode || 500;
+    const message = err.message || "Internal Server Error";
+
+    res.status(status).json({ message });
+    throw err;
+  });
+
+  // importantly only setup vite in development and after
+  // setting up all the other routes so the catch-all route
+  // doesn't interfere with the other routes
+  if (app.get("env") === "development") {
+    await setupVite(app, server);
+  } else {
+    serveStatic(app);
+  }
+
+  // Use PORT env var if set (required on Render), fall back to 5000 for local dev
+  const port = parseInt(process.env.PORT || "5000");
+  server.listen({
+    port,
+    host: "0.0.0.0",
+    reusePort: true,
+  }, () => {
+    log(`serving on port ${port}`);
+  });
+})();
